@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lab Book</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#121318">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root { --bg: #f8f9fd; --card: #fff; --ink: #1b1b21; --muted: #4a4953; --line: #d0ccd6; --accent: #36618e; --on: #fff; --bad: #b3261e; }
+@media (prefers-color-scheme: dark) { :root { --bg: #121318; --card: #1b1c21; --ink: #e4e2e9; --muted: #c8c5d0; --line: #3c3b43; --accent: #a1c9ff; --on: #0c1d30; --bad: #ffb4ab; } }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 420px; margin: 0 auto; padding: 48px 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 22px; display: grid; gap: 12px; }
+img { width: 64px; height: 64px; border-radius: 16px; }
+h1 { font-size: 22px; margin: 0; } p { margin: 0; color: var(--muted); font-size: 15px; }
+label { display: grid; gap: 6px; font-weight: 600; font-size: 14px; }
+input { font: 16px ui-monospace, Consolas, monospace; padding: 12px; border-radius: 12px; border: 1px solid var(--line); background: transparent; color: inherit; text-transform: uppercase; }
+button { font: inherit; font-weight: 600; padding: 12px; border: 0; border-radius: 999px; background: var(--accent); color: var(--on); cursor: pointer; }
+button:disabled { opacity: .5; }
+#msg { color: var(--bad); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card" id="lock" hidden>
+    <img src="icon-192.png" alt="">
+    <h1>Lab Book</h1>
+    <p id="intro">Enter the key you were given. It works on one device only, so please don't pass it on.</p>
+    <p id="ios" hidden><b>First add this page to your home screen:</b> tap Share, then <b>Add to Home Screen</b>. Open Lab Book from the new icon and enter your key there.</p>
+    <form id="form">
+      <label for="key">Key<input id="key" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="LB-XXXXX-XXXXX-XXXXX-XXXXX" required></label>
+      <p id="msg" role="alert"></p>
+      <button id="go" type="submit" style="width:100%;margin-top:8px">Unlock</button>
+    </form>
+  </div>
+  <p id="wait">Opening Lab Book…</p>
+</main>
+<script>
+(function () {
+  "use strict";
+  var SERVER = "https://lab-book.jacwhylj004.workers.dev"; // "" when this page is served by the key server itself
+  var STORE = "labbook-licence", APPCACHE = "labbook-licensed-app", APPURL = "./__licensed_app__.html", DAY = 864e5;
+  var REASONS = {
+    "unknown": "That key wasn't recognised. Check you typed all of it. A brand new key can take a minute to start working.",
+    "off": "This key has been switched off. Ask the person who gave it to you.",
+    "other-device": "This key is already in use on another device. Ask for it to be moved to this one.",
+    "no-version": "There's no version of the app to download yet. Try again later.",
+    "offline": "Couldn't reach the key server. Check you're online and try again."
+  };
+  var $ = function (id) { return document.getElementById(id); };
+  var load = function () { try { return JSON.parse(localStorage.getItem(STORE) || "null"); } catch (e) { return null; } };
+  var save = function (l) { localStorage.setItem(STORE, JSON.stringify(l)); };
+  var randomId = function () { return Array.from(crypto.getRandomValues(new Uint8Array(24)), function (b) { return b.toString(16).padStart(2, "0"); }).join(""); };
+  function fail(code) { var e = new Error(REASONS[code] || REASONS.offline); e.code = code; return e; }
+  // "denied" errors come from the key server itself; anything else counts as not being able to reach it
+  async function call(path, lic, have) {
+    var ac = new AbortController(), t = setTimeout(function () { ac.abort(); }, 30000), r;
+    try {
+      r = await fetch(SERVER + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: lic.key, device: lic.device, have: have || "" }), cache: "no-store", signal: ac.signal });
+      if (r.ok) return path === "/api/app" ? { build: r.headers.get("X-Build"), html: await r.text() } : await r.json();
+    } catch (e) { throw fail("offline"); } finally { clearTimeout(t); }
+    var j = {}; try { j = await r.json(); } catch (e) { /* not ours */ }
+    var err = fail(j.error || "offline"); err.denied = r.status === 403 && ["unknown", "off", "other-device"].indexOf(j.error) >= 0; throw err;
+  }
+  var appCache = function () { return caches.open(APPCACHE); };
+  async function storedApp() { var hit = await (await appCache()).match(APPURL); return hit ? hit.text() : null; }
+  async function download(lic) {
+    var a = await call("/api/app", lic);
+    if (!a.html || a.html.indexOf("window.BUILD") < 0) throw fail("no-version");
+    await (await appCache()).put(APPURL, new Response(a.html, { headers: { "Content-Type": "text/html; charset=utf-8" } }));
+    lic.build = a.build; save(lic);
+    return a.html;
+  }
+  async function lockOut(code) {
+    var l = load(); if (l) { l.locked = code; l.checked = 0; save(l); }
+    try { await caches.delete(APPCACHE); } catch (e) { /* ignore */ }
+  }
+  // Asks the server whether the key is still good and which version this device should have, and fetches that version.
+  var checking = null;
+  function check() {
+    return checking || (checking = (async function () {
+      var lic = load(); if (!lic) return null;
+      try {
+        var c = await call("/api/check", lic, lic.build);
+        Object.assign(lic, { name: c.name, group: c.group, edition: c.edition, grace: c.grace, checked: Date.now(), locked: "" }); save(lic);
+        if (c.build && c.build !== lic.build) await download(lic);
+        return { build: lic.build };
+      } catch (e) {
+        if (e.denied) { await lockOut(e.code); location.reload(); }
+        throw e;
+      }
+    })().finally(function () { checking = null; }));
+  }
+  function run(html) {
+    var lic = load(), q = new URLSearchParams(location.search).get("edition");
+    // friends get the version their key is for; my own devices can still choose
+    try { if (lic.group === "friends" || (!q && !localStorage.getItem("labbook-edition"))) localStorage.setItem("labbook-edition", lic.edition); } catch (e) { /* ignore */ }
+    window.LabBookLicence = { name: lic.name, group: lic.group, edition: lic.edition, check: check };
+    var again = function () { if (!document.hidden) check().catch(function () {}); };
+    document.open(); document.write(html); document.close();
+    setTimeout(again, 4000); setInterval(again, 10 * 60e3);
+    document.addEventListener("visibilitychange", again);
+  }
+  function showLock(code) {
+    $("wait").hidden = true; $("lock").hidden = false;
+    var ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+    // an iPhone or iPad keeps the home screen app's data apart from Safari's, so the key goes into the installed app
+    if (ios && !navigator.standalone && !window.LAB_TEST) { $("ios").hidden = false; $("form").hidden = true; }
+    var lic = load(); if (lic && lic.key) $("key").value = lic.key;
+    $("msg").textContent = code ? REASONS[code] || "" : "";
+  }
+  $("form").addEventListener("submit", async function (e) {
+    e.preventDefault();
+    var typed = $("key").value.trim(), old = load(), lic = { key: typed, device: (old && old.device) || randomId() };
+    $("go").disabled = true; $("msg").textContent = ""; $("go").textContent = "Checking…";
+    try {
+      var c = await call("/api/check", lic);
+      Object.assign(lic, { name: c.name, group: c.group, edition: c.edition, grace: c.grace, checked: Date.now() }); save(lic);
+      $("go").textContent = "Downloading…";
+      var html = await download(lic);
+      try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (err) { /* optional */ }
+      run(html);
+    } catch (err) { $("msg").textContent = err.message; $("go").disabled = false; $("go").textContent = "Unlock"; }
+  });
+  async function start() {
+    if (!window.caches || !window.crypto || !window.isSecureContext) { $("wait").textContent = "This browser can't run Lab Book. Open it in an up-to-date Chrome, Edge or Safari."; return; }
+    if ("serviceWorker" in navigator && !window.LAB_TEST) navigator.serviceWorker.register("sw.js").catch(function () {});
+    var lic = load();
+    if (!lic || !lic.key || lic.locked) return showLock(lic && lic.locked);
+    var html = await storedApp(), age = Date.now() - (lic.checked || 0);
+    // within the offline allowance the saved app opens straight away; the check then runs in the background
+    if (html && lic.checked && age > -DAY && age < (lic.grace || 14) * DAY) return run(html);
+    try { await check(); html = await storedApp() || await download(lic); run(html); }
+    catch (e) {
+      if (e.denied) return;
+      showLock();
+      $("msg").textContent = html ? "Lab Book needs to check your key. Connect to the internet and tap Unlock. Your work is safe." : e.message;
+    }
+  }
+  start();
+})();
+</script>
+</body>
+</html>
