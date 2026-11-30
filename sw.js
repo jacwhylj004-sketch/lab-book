@@ -1,6 +1,6 @@
 /* Service worker for the locked app: keeps the lock screen and shared files working with no internet. The app itself is
-   saved by the lock screen in its own cache, which this must not delete. 20261130-1739 is replaced when publishing. */
-const CACHE = "labbook-shell-20261130-1739";
+   saved by the lock screen in its own cache, which this must not delete. 20261130-1757 is replaced when publishing. */
+const CACHE = "labbook-shell-20261130-1757";
 const CORE = ["./", "./index.html", "./manifest.webmanifest", "./vendor/pdf.min.js", "./vendor/pdf.worker.min.js", "./vendor/jszip.min.js", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", e => {
