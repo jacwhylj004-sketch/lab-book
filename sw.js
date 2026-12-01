@@ -1,10 +1,31 @@
 /* Service worker for the locked app: keeps the lock screen and shared files working with no internet. The app itself is
-   saved by the lock screen in its own cache, which this must not delete. 20261130-1757 is replaced when publishing. */
-const CACHE = "labbook-shell-20261130-1757";
+   saved by the lock screen in its own cache, which this must not delete. 20261201-1031 is replaced when publishing. */
+const CACHE = "labbook-shell-20261201-1031";
 const CORE = ["./", "./index.html", "./manifest.webmanifest", "./vendor/pdf.min.js", "./vendor/pdf.worker.min.js", "./vendor/jszip.min.js", "./icon-192.png", "./icon-512.png"];
 
+// A web filter can answer with its own "blocked" page. Only the real lock screen (which has this in it) is accepted.
+const MARK = "labbook-licensed-app";
+const SLOW = 8000;
+const real = async res => !!res && res.ok && (await res.clone().text()).includes(MARK);
+
+// The lock screen: try the network first, and use the saved copy if it fails, is very slow or answers with anything else.
+async function lockScreen(req) {
+  const c = await caches.open(CACHE), saved = await c.match("./index.html");
+  const net = fetch(req).then(async res => {
+    if (await real(res)) { await c.put("./index.html", res.clone()); return res; }
+    return saved || res;
+  }).catch(err => { if (saved) return saved; throw err; });
+  return saved ? Promise.race([net, new Promise(done => setTimeout(() => done(saved), SLOW))]) : net;
+}
+
 self.addEventListener("install", e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting()));
+  e.waitUntil((async () => {
+    const c = await caches.open(CACHE);
+    await c.addAll(CORE);
+    // if a filter answered instead, give up and keep the copy saved before
+    if (!await real(await c.match("./index.html"))) { await caches.delete(CACHE); throw new Error("blocked"); }
+    await self.skipWaiting();
+  })());
 });
 self.addEventListener("activate", e => {
   // also clears the open copies of the app that earlier versions saved
@@ -22,11 +43,6 @@ self.addEventListener("fetch", e => {
     return;
   }
   if (url.origin !== location.origin || url.pathname.includes("/api/") || /\/admin(\.html)?\/?$/.test(url.pathname)) return;
-  // The lock screen: try the network first, fall back to the saved copy.
-  if (req.mode === "navigate" || url.pathname.endsWith("/index.html")) {
-    e.respondWith(fetch(req).then(res => { if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put("./index.html", copy)); } return res; })
-      .catch(() => caches.match("./index.html", { ignoreSearch: true })));
-    return;
-  }
+  if (req.mode === "navigate" || url.pathname.endsWith("/index.html")) { e.respondWith(lockScreen(req)); return; }
   e.respondWith(caches.match(req, { ignoreSearch: true }).then(hit => hit || fetch(req).then(res => { if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(req, copy)); } return res; })));
 });

@@ -55,22 +55,33 @@ button:disabled { opacity: .5; }
   var load = function () { try { return JSON.parse(localStorage.getItem(STORE) || "null"); } catch (e) { return null; } };
   var save = function (l) { localStorage.setItem(STORE, JSON.stringify(l)); };
   var randomId = function () { return Array.from(crypto.getRandomValues(new Uint8Array(24)), function (b) { return b.toString(16).padStart(2, "0"); }).join(""); };
-  function fail(code) { var e = new Error(REASONS[code] || REASONS.offline); e.code = code; return e; }
+  // "detail" is a short code someone can pass on, saying what actually went wrong
+  function fail(code, detail) { var e = new Error((REASONS[code] || REASONS.offline) + (detail ? " (Code: " + detail + ")" : "")); e.code = code; e.detail = detail || ""; return e; }
+  // anything thrown by the browser itself rather than by the lines above, such as storage being blocked
+  var explain = function (e) { return e.code && typeof e.code === "string" ? e.message : "Something went wrong on this device. (Code: DEVICE-" + (e.name || "Error") + ")"; };
   // "denied" errors come from the key server itself; anything else counts as not being able to reach it
   async function call(path, lic, have) {
     var ac = new AbortController(), t = setTimeout(function () { ac.abort(); }, 30000), r;
+    var lost = function () { return fail("offline", navigator.onLine === false ? "OFFLINE" : ac.signal.aborted ? "TIMEOUT" : "NO-CONNECT"); };
     try {
-      r = await fetch(SERVER + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: lic.key, device: lic.device, have: have || "" }), cache: "no-store", signal: ac.signal });
-      if (r.ok) return path === "/api/app" ? { build: r.headers.get("X-Build"), html: await r.text() } : await r.json();
-    } catch (e) { throw fail("offline"); } finally { clearTimeout(t); }
-    var j = {}; try { j = await r.json(); } catch (e) { /* not ours */ }
-    var err = fail(j.error || "offline"); err.denied = r.status === 403 && ["unknown", "off", "other-device"].indexOf(j.error) >= 0; throw err;
+      try { r = await fetch(SERVER + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: lic.key, device: lic.device, have: have || "" }), cache: "no-store", signal: ac.signal }); }
+      catch (e) { throw lost(); }
+      var body; try { body = await r.text(); } catch (e) { throw lost(); }
+      var j = null; try { j = JSON.parse(body); } catch (e) { /* the app itself, or not from the key server */ }
+      if (r.ok) {
+        if (path === "/api/app") { var build = r.headers.get("X-Build"); if (build) return { build: build, html: body }; }
+        else if (j && j.ok) return j;
+        throw fail("offline", "WEB-PAGE"); // something else answered, usually a web filter or a Wi-Fi sign-in page
+      }
+    } finally { clearTimeout(t); }
+    var why = (j && j.error) || "", denied = r.status === 403 && ["unknown", "off", "other-device"].indexOf(why) >= 0;
+    var err = fail(why || "offline", denied || why === "no-version" ? "" : "HTTP-" + r.status); err.denied = denied; throw err;
   }
   var appCache = function () { return caches.open(APPCACHE); };
   async function storedApp() { var hit = await (await appCache()).match(APPURL); return hit ? hit.text() : null; }
   async function download(lic) {
     var a = await call("/api/app", lic);
-    if (!a.html || a.html.indexOf("window.BUILD") < 0) throw fail("no-version");
+    if (!a.html || a.html.indexOf("window.BUILD") < 0) throw fail("offline", "APP-FILE");
     await (await appCache()).put(APPURL, new Response(a.html, { headers: { "Content-Type": "text/html; charset=utf-8" } }));
     lic.build = a.build; save(lic);
     return a.html;
@@ -124,7 +135,7 @@ button:disabled { opacity: .5; }
       var html = await download(lic);
       try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (err) { /* optional */ }
       run(html);
-    } catch (err) { $("msg").textContent = err.message; $("go").disabled = false; $("go").textContent = "Unlock"; }
+    } catch (err) { $("msg").textContent = explain(err); $("go").disabled = false; $("go").textContent = "Unlock"; }
   });
   async function start() {
     if (!window.caches || !window.crypto || !window.isSecureContext) { $("wait").textContent = "This browser can't run Lab Book. Open it in an up-to-date Chrome, Edge or Safari."; return; }
@@ -138,10 +149,10 @@ button:disabled { opacity: .5; }
     catch (e) {
       if (e.denied) return;
       showLock();
-      $("msg").textContent = html ? "Lab Book needs to check your key. Connect to the internet and tap Unlock. Your work is safe." : e.message;
+      $("msg").textContent = html ? "Lab Book needs to check your key. Connect to the internet and tap Unlock. Your work is safe." + (e.detail ? " (Code: " + e.detail + ")" : "") : explain(e);
     }
   }
-  start();
+  start().catch(function (e) { showLock(); $("msg").textContent = explain(e); });
 })();
 </script>
 </body>
